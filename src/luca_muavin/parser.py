@@ -144,3 +144,36 @@ def parse_muavin(filepath: str | Path) -> MuavinDocument:
         rows=rows,
         nakli_map=nakli_map,
     )
+
+
+def parse_ledger(filepath: str | Path) -> MuavinDocument:
+    """Dosyanın Yevmiye Defteri mi Full Muavin mi olduğunu otomatik algılayıp okur."""
+    path = Path(filepath)
+    if not path.exists():
+        raise FileNotFoundError(f"Dosya bulunamadı: {path}")
+    if path.suffix.lower() == ".xls":
+        raise ValueError(
+            f"Eski .xls formatı desteklenmiyor: {path.name}. "
+            "Lütfen Excel/LibreOffice ile .xlsx olarak kaydedip tekrar deneyin."
+        )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        # Luca exports can omit/truncate <dimension ref="A1:A1"/>; read_only=True drops rows.
+        wb = openpyxl.load_workbook(path, data_only=True)
+    try:
+        ws = wb.active
+        title = (ws.title or "").upper() if ws is not None else ""
+        a1 = ""
+        if ws is not None:
+            first_val = ws["A1"].value
+            a1 = str(first_val or "").upper()
+        is_yevmiye = "YEVMİYE" in title or "YEVMIYE" in title or "YEVMİYE" in a1 or "YEVMIYE" in a1
+    finally:
+        wb.close()
+
+    if is_yevmiye:
+        from luca_muavin.yevmiye import parse_yevmiye
+
+        return parse_yevmiye(path)
+    return parse_muavin(path)

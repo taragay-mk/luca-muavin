@@ -214,9 +214,9 @@ def export_kdv_workbook(analysis: KdvAnalysis, output_path: str | Path) -> Path:
     blok_d_end = max(blok_d_start, blok_d_start + len(analysis.kdv_rows) - 1)
     d_grp = f"A{blok_d_start}:A{blok_d_end}"
     d_code = f"B{blok_d_start}:B{blok_d_end}"
-    d_dr = f"H{blok_d_start}:H{blok_d_end}"
-    d_cr = f"I{blok_d_start}:I{blok_d_end}"
-    d_flg = f"K{blok_d_start}:K{blok_d_end}"
+    d_dr = f"I{blok_d_start}:I{blok_d_end}"
+    d_cr = f"J{blok_d_start}:J{blok_d_end}"
+    d_flg = f"L{blok_d_start}:L{blok_d_end}"
 
     # --- BLOK A: KDV Ön Hesaplama ---
     ws_kdv.merge_cells("A4:F4")
@@ -443,17 +443,17 @@ def export_kdv_workbook(analysis: KdvAnalysis, output_path: str | Path) -> Path:
         ws_kdv.cell(blok_c_total, c).border = _BORDER_TOTAL
 
     # --- BLOK D: 190 -> 191 -> 391 Alt Alta Birleşik Tablo ---
-    ws_kdv.merge_cells(f"A{blok_d_title}:K{blok_d_title}")
+    ws_kdv.merge_cells(f"A{blok_d_title}:L{blok_d_title}")
     ws_kdv[f"A{blok_d_title}"] = "4. KDV HAREKETLERİ (190 → 191 → 391 Alt Alta, Tek Filtreli)"
     ws_kdv[f"A{blok_d_title}"].font = _FONT_SEC
     ws_kdv[f"A{blok_d_title}"].fill = _FILL_SUBHDR
 
-    ws_kdv.merge_cells(f"A{blok_d_subtotal}:G{blok_d_subtotal}")
+    ws_kdv.merge_cells(f"A{blok_d_subtotal}:H{blok_d_subtotal}")
     ws_kdv.cell(blok_d_subtotal, 1, "FİLTRELİ TOPLAM (SUBTOTAL)").alignment = _ALIGN_RIGHT
-    for ci, cl in [(8, "H"), (9, "I"), (10, "J")]:
+    for ci, cl in [(9, "I"), (10, "J"), (11, "K")]:
         sub_f = f"=SUBTOTAL(9,{cl}{blok_d_start}:{cl}{blok_d_end})" if analysis.kdv_rows else 0.0
         ws_kdv.cell(blok_d_subtotal, ci, sub_f).number_format = _NUM_FMT
-    for c in range(1, 12):
+    for c in range(1, 13):
         ws_kdv.cell(blok_d_subtotal, c).font = _FONT_BOLD
         ws_kdv.cell(blok_d_subtotal, c).fill = _FILL_TOTAL
         ws_kdv.cell(blok_d_subtotal, c).border = _BORDER_TOTAL
@@ -465,6 +465,7 @@ def export_kdv_workbook(analysis: KdvAnalysis, output_path: str | Path) -> Path:
         "Tarih",
         "Fiş Türü",
         "Fiş No",
+        "Belge Türü",
         "Açıklama",
         "Borç",
         "Alacak",
@@ -487,10 +488,11 @@ def export_kdv_workbook(analysis: KdvAnalysis, output_path: str | Path) -> Path:
             r.date,
             r.tip,
             r.fis_no,
+            r.doc_type,
             r.desc,
             r.borc,
             r.alacak,
-            f"=H{rr}-I{rr}",
+            f"=I{rr}-J{rr}",
             r.flag,
         ]
         for ci, v in enumerate(vals, 1):
@@ -502,20 +504,20 @@ def export_kdv_workbook(analysis: KdvAnalysis, output_path: str | Path) -> Path:
             if ci == 4 and v is not None:
                 cell.number_format = _DATE_FMT
                 cell.alignment = _ALIGN_CENTER
-            elif ci in (8, 9, 10):
+            elif ci in (9, 10, 11):
                 cell.number_format = _NUM_FMT
-            elif ci in (1, 5, 6, 11):
+            elif ci in (1, 5, 6, 7, 12):
                 cell.alignment = _ALIGN_CENTER
         if r.flag != "NORMAL":
-            c_fl = ws_kdv.cell(rr, 11)
+            c_fl = ws_kdv.cell(rr, 12)
             is_warn = "TAHAKKUK" in r.flag or "TERS" in r.flag
             c_fl.fill = _FILL_WARN if is_warn else _FILL_SUBHDR
             c_fl.font = _FONT_WARN if is_warn else _FONT_BOLD
 
     if analysis.kdv_rows:
-        ws_kdv.auto_filter.ref = f"A{blok_d_hdr}:K{blok_d_end}"
+        ws_kdv.auto_filter.ref = f"A{blok_d_hdr}:L{blok_d_end}"
 
-    for i, w in enumerate([8, 15, 36, 12, 10, 10, 48, 15, 15, 15, 18], 1):
+    for i, w in enumerate([8, 15, 36, 12, 10, 10, 12, 48, 15, 15, 15, 18], 1):
         ws_kdv.column_dimensions[get_column_letter(i)].width = w
 
     wb.save(out)

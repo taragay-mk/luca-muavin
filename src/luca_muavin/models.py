@@ -37,6 +37,9 @@ class LedgerRow:
     desc: str
     borc: float
     alacak: float
+    madde_no: str = ""
+    doc_type: str = ""
+    doc_no: str = ""
 
     @property
     def ym(self) -> str:

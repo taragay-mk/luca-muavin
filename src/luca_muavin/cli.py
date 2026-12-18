@@ -13,7 +13,7 @@ from luca_muavin import __version__
 from luca_muavin.excel import export_kdv_workbook
 from luca_muavin.kdv import analyze_kdv
 from luca_muavin.mizan import parse_mizan
-from luca_muavin.parser import parse_muavin
+from luca_muavin.parser import parse_ledger
 
 console = Console()
 
@@ -53,7 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        doc = parse_muavin(args.input)
+        doc = parse_ledger(args.input)
         mizan = parse_mizan(args.mizan) if args.mizan is not None else None
         analysis = analyze_kdv(
             doc,

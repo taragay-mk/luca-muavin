@@ -26,6 +26,8 @@ class FlaggedKdvRow:
     borc: float
     alacak: float
     flag: str
+    doc_type: str = ""
+    doc_no: str = ""
 
 
 @dataclass(slots=True)
@@ -208,6 +210,13 @@ def _compute_k6_reconciliation(
     mizan: MizanDocument,
 ) -> tuple[str, float, str, list[str]]:
     """Mizan ↔ Muavin (191/391/360.02) kümülatif borç/alacak mutabakatı."""
+    if not doc.nakli_map:
+        return (
+            "BİLGİ",
+            0.0,
+            "Kaynak: Yevmiye Defteri (nakli yekün yok; kümülatif mizan karşılaştırması atlandı)",
+            [],
+        )
     leaves = mizan.leaf_map()
     mizan_end = mizan.end_ym
     includes_selected = mizan_end is None or mizan_end >= selected
@@ -316,6 +325,8 @@ def analyze_kdv(
                     borc=r.borc,
                     alacak=r.alacak,
                     flag=", ".join(flags) if flags else "NORMAL",
+                    doc_type=r.doc_type,
+                    doc_no=r.doc_no,
                 )
             )
 
