@@ -200,9 +200,10 @@ def export_kdv_workbook(analysis: KdvAnalysis, output_path: str | Path) -> Path:
     ws_kdv["H2"].font = _FONT_BOLD
 
     sub_accounts = analysis.sub_accounts
-    blok_c_start = 20
-    blok_c_hdr = 21
-    blok_c_data_start = 22
+    extra_check_rows = 1 if analysis.k6_status else 0
+    blok_c_start = 20 + extra_check_rows
+    blok_c_hdr = blok_c_start + 1
+    blok_c_data_start = blok_c_hdr + 1
     blok_c_data_end = max(blok_c_data_start, blok_c_data_start + len(sub_accounts) - 1)
     blok_c_total = blok_c_data_end + 1
 
@@ -321,12 +322,12 @@ def export_kdv_workbook(analysis: KdvAnalysis, output_path: str | Path) -> Path:
     )
 
     has_190 = any(r.grup == "190" for r in analysis.kdv_rows)
-    k5_status = "OK" if has_190 else "BİLGİ"
-    k5_detail = (
+    k5_status = analysis.k5_status or ("OK" if has_190 else "BİLGİ")
+    k5_detail = analysis.k5_detail or (
         "190 Devreden KDV mevcut." if has_190 else "Muavinde 190 hesabı yok (devir 0,00 TL)."
     )
 
-    checks = [
+    checks: list[tuple[str, str, str, object, str, str]] = [
         (
             "K1",
             "KDV Tahakkuk / Mahsup Fişi",
@@ -354,6 +355,17 @@ def export_kdv_workbook(analysis: KdvAnalysis, output_path: str | Path) -> Path:
         ),
         ("K5", "190 Devir Sürekliliği", k5_status, "=D6", k5_detail, _NUM_FMT),
     ]
+    if analysis.k6_status:
+        checks.append(
+            (
+                "K6",
+                "Mizan ↔ Muavin Mutabakatı",
+                analysis.k6_status,
+                analysis.k6_max_diff,
+                analysis.k6_detail,
+                _NUM_FMT,
+            )
+        )
 
     for idx, (kod, ad, durum, val, detay, vfmt) in enumerate(checks):
         rr = 14 + idx

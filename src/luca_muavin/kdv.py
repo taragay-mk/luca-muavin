@@ -6,7 +6,9 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date
 
+from luca_muavin.mizan import MizanDocument
 from luca_muavin.models import LedgerRow, MuavinDocument, tr_lower
+from luca_muavin.voucher import _is_kdv2_line
 
 _ALWAYS_KDV_6XX = ("600", "601", "602", "610", "611", "612")
 _NEVER_KDV_6XX = ("620", "621", "622", "623", "630", "631", "632", "660", "661")
@@ -47,6 +49,14 @@ class KdvAnalysis:
     kdv2_vouchers: set[tuple[str, str]] = field(default_factory=set)
     kdv2_191_borc: float = 0.0
     kdv2_360_alacak: float = 0.0
+    devir_190: float = 0.0
+    devir_190_source: str = ""
+    k5_status: str = ""
+    k5_detail: str = ""
+    k6_status: str = ""
+    k6_max_diff: float = 0.0
+    k6_detail: str = ""
+    k6_diffs: list[str] = field(default_factory=list)
 
     @property
     def sub_accounts(self) -> list[tuple[str, str, str]]:
@@ -60,24 +70,195 @@ class KdvAnalysis:
 
 
 def _is_kdv2_191(row: LedgerRow) -> bool:
-    name_l = tr_lower(row.name)
-    return row.code.startswith("191") and (
-        "sorumlu" in name_l or ".109." in row.code or row.code.endswith(".109")
-    )
+    return row.code.startswith("191") and _is_kdv2_line(row)
 
 
 def _is_kdv2_360(row: LedgerRow) -> bool:
-    name_l = tr_lower(row.name)
-    return row.code.startswith("360") and (
-        "sorumlu" in name_l
-        or "kdv-2" in name_l
-        or "kdv2" in name_l
-        or "kdv 2" in name_l
-        or "tevkif" in name_l
+    return row.code.startswith("360") and _is_kdv2_line(row)
+
+
+def _resolve_devir_190(
+    doc: MuavinDocument,
+    prior_rows: list[LedgerRow],
+    month_rows: list[LedgerRow],
+    selected: str,
+    mizan: MizanDocument | None,
+    devir_190_override: float | None,
+) -> tuple[list[FlaggedKdvRow], float, str, str, str]:
+    """190 devir satırlarını öncelik sırasıyla üretir: override > mizan > muavin."""
+    out: list[FlaggedKdvRow] = []
+
+    if devir_190_override is not None:
+        amt = float(devir_190_override)
+        if abs(amt) > 0.005:
+            out.append(
+                FlaggedKdvRow(
+                    grup="190",
+                    code="190.01.0001",
+                    name="Devreden Katma Değer Vergisi",
+                    date=None,
+                    tip="DEVİR",
+                    fis_no="",
+                    desc="Önceki Dönemden Devreden KDV (CLI --devir-190)",
+                    borc=amt if amt >= 0 else 0.0,
+                    alacak=abs(amt) if amt < 0 else 0.0,
+                    flag="DEVİR",
+                )
+            )
+        return (
+            out,
+            amt,
+            "CLI --devir-190",
+            "OK",
+            f"CLI --devir-190 ile verildi: {amt:,.2f} TL",
+        )
+
+    if mizan is not None:
+        leaf_190 = [r for r in mizan.rows if r.is_leaf and r.code.startswith("190")]
+        if not leaf_190:
+            return (
+                out,
+                0.0,
+                "Mizan (yok)",
+                "BİLGİ",
+                "Mizan verildi; 190 mizanda yok (bakiye 0,00 TL kabul edildi)",
+            )
+        mizan_end = mizan.end_ym
+        mizan_includes_selected = mizan_end is None or mizan_end >= selected
+        month_190_net: dict[str, float] = defaultdict(float)
+        if mizan_includes_selected:
+            for r in month_rows:
+                if r.code.startswith("190"):
+                    month_190_net[r.code] += r.borc - r.alacak
+
+        total_devir = 0.0
+        for mr in sorted(leaf_190, key=lambda x: x.code):
+            devir_net = round(mr.net_bakiye - month_190_net.get(mr.code, 0.0), 2)
+            total_devir += devir_net
+            if abs(devir_net) > 0.005:
+                out.append(
+                    FlaggedKdvRow(
+                        grup="190",
+                        code=mr.code,
+                        name=mr.name,
+                        date=None,
+                        tip="DEVİR",
+                        fis_no="",
+                        desc="Önceki Dönemden Devreden KDV (Mizan)",
+                        borc=devir_net if devir_net >= 0 else 0.0,
+                        alacak=abs(devir_net) if devir_net < 0 else 0.0,
+                        flag="DEVİR",
+                    )
+                )
+        end_lbl = mizan.tarih_araligi or "kümülatif"
+        return (
+            out,
+            round(total_devir, 2),
+            "Mizan",
+            "OK",
+            f"Mizandan ({end_lbl}) devir alındı: {total_devir:,.2f} TL",
+        )
+
+    # Fallback: muavin Nakli Yekün + önceki ay hareketleri
+    devir_map: dict[str, list[float | str]] = {}
+    for code, ny in doc.nakli_map.items():
+        if code.startswith("190"):
+            devir_map[code] = [ny.name, ny.borc, ny.alacak]
+    for r in prior_rows:
+        if r.code.startswith("190"):
+            if r.code not in devir_map:
+                devir_map[r.code] = [r.name, 0.0, 0.0]
+            devir_map[r.code][1] = float(devir_map[r.code][1]) + r.borc
+            devir_map[r.code][2] = float(devir_map[r.code][2]) + r.alacak
+
+    total_devir = 0.0
+    for code, (name, nb, na) in sorted(devir_map.items()):
+        net = round(float(nb) - float(na), 2)
+        total_devir += net
+        if abs(net) > 0.005:
+            out.append(
+                FlaggedKdvRow(
+                    grup="190",
+                    code=code,
+                    name=str(name),
+                    date=None,
+                    tip="DEVİR",
+                    fis_no="",
+                    desc="Önceki Dönemden Devreden KDV",
+                    borc=float(nb),
+                    alacak=float(na),
+                    flag="DEVİR",
+                )
+            )
+    if out:
+        return out, round(total_devir, 2), "Muavin", "OK", "190 Devreden KDV muavinden alındı."
+    return (
+        out,
+        0.0,
+        "Yok",
+        "UYARI",
+        "190 muavinde yok (hareketsiz olabilir) — --mizan veya --devir-190 ile doğrulayın",
     )
 
 
-def analyze_kdv(doc: MuavinDocument, month: str | None = None) -> KdvAnalysis:
+def _compute_k6_reconciliation(
+    doc: MuavinDocument,
+    month_rows: list[LedgerRow],
+    selected: str,
+    mizan: MizanDocument,
+) -> tuple[str, float, str, list[str]]:
+    """Mizan ↔ Muavin (191/391/360.02) kümülatif borç/alacak mutabakatı."""
+    leaves = mizan.leaf_map()
+    mizan_end = mizan.end_ym
+    includes_selected = mizan_end is None or mizan_end >= selected
+
+    active_codes = sorted(
+        {r.code for r in month_rows if r.code.startswith(("191.", "391.", "360.02."))}
+    )
+    month_totals: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
+    if includes_selected:
+        for r in month_rows:
+            if r.code in active_codes:
+                month_totals[r.code][0] += r.borc
+                month_totals[r.code][1] += r.alacak
+
+    max_diff = 0.0
+    diffs: list[str] = []
+    for code in active_codes:
+        ny = doc.nakli_map.get(code)
+        muavin_b = (ny.borc if ny else 0.0) + month_totals[code][0]
+        muavin_a = (ny.alacak if ny else 0.0) + month_totals[code][1]
+        mr = leaves.get(code)
+        mizan_b = mr.borc if mr else 0.0
+        mizan_a = mr.alacak if mr else 0.0
+        diff_b = abs(muavin_b - mizan_b)
+        diff_a = abs(muavin_a - mizan_a)
+        acct_max = max(diff_b, diff_a)
+        if acct_max > max_diff:
+            max_diff = acct_max
+        if acct_max >= 0.01:
+            diffs.append(f"{code} (B fark: {diff_b:,.2f}, A fark: {diff_a:,.2f})")
+
+    scope = "Nakli+Ay İçi" if includes_selected else f"Nakli ↔ Mizan ({mizan_end})"
+    if max_diff < 0.01:
+        return (
+            "OK",
+            round(max_diff, 2),
+            f"{len(active_codes)} hesap uyumlu ({scope}, maks fark: {max_diff:,.2f} TL)",
+            [],
+        )
+    detail = f"{len(diffs)} hesapta fark ({scope}): " + "; ".join(diffs[:4])
+    if len(diffs) > 4:
+        detail += f" (+{len(diffs) - 4})"
+    return "KONTROL", round(max_diff, 2), detail, diffs
+
+
+def analyze_kdv(
+    doc: MuavinDocument,
+    month: str | None = None,
+    mizan: MizanDocument | None = None,
+    devir_190_override: float | None = None,
+) -> KdvAnalysis:
     """Muavin belgesini seçili ay için KDV-1/KDV-2 ve 6xx sınıflandırmasına tabi tutar."""
     months = doc.available_months
     if not months:
@@ -110,35 +291,9 @@ def analyze_kdv(doc: MuavinDocument, month: str | None = None) -> KdvAnalysis:
         if any(x.code.startswith(("191", "391")) for x in vrows):
             vouchers_with_kdv.add(vk)
 
-    # 190 Devir (Nakli Yekün + seçilen aydan önceki hareketler)
-    devir_190: dict[str, list[float | str]] = {}
-    for code, ny in doc.nakli_map.items():
-        if code.startswith("190"):
-            devir_190[code] = [ny.name, ny.borc, ny.alacak]
-    for r in prior_rows:
-        if r.code.startswith("190"):
-            if r.code not in devir_190:
-                devir_190[r.code] = [r.name, 0.0, 0.0]
-            devir_190[r.code][1] = float(devir_190[r.code][1]) + r.borc
-            devir_190[r.code][2] = float(devir_190[r.code][2]) + r.alacak
-
-    kdv_rows: list[FlaggedKdvRow] = []
-    for code, (name, nb, na) in sorted(devir_190.items()):
-        if abs(float(nb) - float(na)) > 0.005:
-            kdv_rows.append(
-                FlaggedKdvRow(
-                    grup="190",
-                    code=code,
-                    name=str(name),
-                    date=None,
-                    tip="DEVİR",
-                    fis_no="",
-                    desc="Önceki Dönemden Devreden KDV",
-                    borc=float(nb),
-                    alacak=float(na),
-                    flag="DEVİR",
-                )
-            )
+    kdv_rows, devir_190_val, devir_src, k5_status, k5_detail = _resolve_devir_190(
+        doc, prior_rows, month_rows, selected, mizan, devir_190_override
+    )
 
     for r in month_rows:
         if r.code.startswith(("190", "191", "391")):
@@ -220,6 +375,12 @@ def analyze_kdv(doc: MuavinDocument, month: str | None = None) -> KdvAnalysis:
         if r.grup == "191" and "KDV2" in r.flag and "TAHAKKUK/MAHSUP" not in r.flag
     )
 
+    k6_status, k6_max_diff, k6_detail, k6_diffs = "", 0.0, "", []
+    if mizan is not None:
+        k6_status, k6_max_diff, k6_detail, k6_diffs = _compute_k6_reconciliation(
+            doc, month_rows, selected, mizan
+        )
+
     return KdvAnalysis(
         company=doc.company,
         donem=doc.donem,
@@ -233,4 +394,12 @@ def analyze_kdv(doc: MuavinDocument, month: str | None = None) -> KdvAnalysis:
         kdv2_vouchers=kdv2_vouchers,
         kdv2_191_borc=kdv2_191_borc,
         kdv2_360_alacak=kdv2_360_alacak,
+        devir_190=devir_190_val,
+        devir_190_source=devir_src,
+        k5_status=k5_status,
+        k5_detail=k5_detail,
+        k6_status=k6_status,
+        k6_max_diff=k6_max_diff,
+        k6_detail=k6_detail,
+        k6_diffs=k6_diffs,
     )

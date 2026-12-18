@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "luca-muavin"
-version = "0.1.0"
+version = "0.2.0"
 description = "Luca Full Muavin ayrıştırıcı ve KDV kontrol çalışma kağıdı üreticisi"
 readme = "README.md"
 license = { text = "MIT" }
