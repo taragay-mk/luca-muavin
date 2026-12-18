@@ -63,7 +63,8 @@ def parse_muavin(filepath: str | Path) -> MuavinDocument:
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+        # Luca exports can omit/truncate <dimension ref="A1:A1"/>; read_only=True drops rows.
+        wb = openpyxl.load_workbook(path, data_only=True)
 
     try:
         ws = wb.active

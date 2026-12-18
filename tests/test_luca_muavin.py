@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -164,6 +166,22 @@ def test_kdv2_191_ignores_tahakkuk_closing(tmp_path: Path) -> None:
     analysis = analyze_kdv(parse_muavin(p))
     assert analysis.kdv2_191_borc == 900.0
     assert analysis.kdv2_360_alacak == 900.0
+
+
+def test_truncated_sheet_dimension_reads_all_rows(tmp_path: Path) -> None:
+    """Luca exports sometimes declare <dimension ref='A1:A1'/>; parser must still read all rows."""
+    raw = _create_synthetic_muavin(tmp_path / "raw.xlsx")
+    broken = tmp_path / "broken_dim.xlsx"
+    with zipfile.ZipFile(raw, "r") as zin, zipfile.ZipFile(broken, "w") as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            if info.filename == "xl/worksheets/sheet1.xml":
+                data = re.sub(rb'<dimension ref="[^"]*"\s*/>', b'<dimension ref="A1:A1"/>', data)
+            zout.writestr(info, data)
+
+    doc = parse_muavin(broken)
+    assert len(doc.rows) > 0
+    assert doc.available_months == ["2026-11"]
 
 
 def test_cli_end_to_end(tmp_path: Path) -> None:
