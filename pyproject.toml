@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "luca-muavin"
+version = "0.1.0"
+description = "Luca Full Muavin ayrıştırıcı ve KDV kontrol çalışma kağıdı üreticisi"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [
+    { name = "Taragay Business Solutions" }
+]
+keywords = ["luca", "muavin", "kdv", "muhasebe", "turkiye", "excel"]
+dependencies = [
+    "openpyxl>=3.1.2",
+    "rich>=13.7.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.6.0",
+]
+
+[project.scripts]
+luca-muavin = "luca_muavin.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/luca_muavin"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

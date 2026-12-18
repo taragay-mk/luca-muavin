@@ -1,0 +1,236 @@
+"""Fiş bazlı KDV analiz, sınıflandırma ve kontrol motoru."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date
+
+from luca_muavin.models import LedgerRow, MuavinDocument, tr_lower
+
+_ALWAYS_KDV_6XX = ("600", "601", "602", "610", "611", "612")
+_NEVER_KDV_6XX = ("620", "621", "622", "623", "630", "631", "632", "660", "661")
+
+
+@dataclass(slots=True)
+class FlaggedKdvRow:
+    grup: str
+    code: str
+    name: str
+    date: date | None
+    tip: str
+    fis_no: str
+    desc: str
+    borc: float
+    alacak: float
+    flag: str
+
+
+@dataclass(slots=True)
+class Classified6xxRow:
+    row: LedgerRow
+    kdv_ilgili: bool
+    reason: str
+
+
+@dataclass(slots=True)
+class KdvAnalysis:
+    company: str
+    donem: str
+    tarih_araligi: str
+    selected_month: str
+    available_months: list[str]
+    kdv_rows: list[FlaggedKdvRow] = field(default_factory=list)
+    rows_6xx_kdv: list[Classified6xxRow] = field(default_factory=list)
+    rows_6xx_other: list[Classified6xxRow] = field(default_factory=list)
+    tahakkuk_vouchers: set[tuple[str, str]] = field(default_factory=set)
+    kdv2_vouchers: set[tuple[str, str]] = field(default_factory=set)
+    kdv2_191_borc: float = 0.0
+    kdv2_360_alacak: float = 0.0
+
+    @property
+    def sub_accounts(self) -> list[tuple[str, str, str]]:
+        seen: set[str] = set()
+        result: list[tuple[str, str, str]] = []
+        for r in self.kdv_rows:
+            if r.code not in seen:
+                seen.add(r.code)
+                result.append((r.grup, r.code, r.name))
+        return result
+
+
+def _is_kdv2_191(row: LedgerRow) -> bool:
+    name_l = tr_lower(row.name)
+    return row.code.startswith("191") and (
+        "sorumlu" in name_l or ".109." in row.code or row.code.endswith(".109")
+    )
+
+
+def _is_kdv2_360(row: LedgerRow) -> bool:
+    name_l = tr_lower(row.name)
+    return row.code.startswith("360") and (
+        "sorumlu" in name_l
+        or "kdv-2" in name_l
+        or "kdv2" in name_l
+        or "kdv 2" in name_l
+        or "tevkif" in name_l
+    )
+
+
+def analyze_kdv(doc: MuavinDocument, month: str | None = None) -> KdvAnalysis:
+    """Muavin belgesini seçili ay için KDV-1/KDV-2 ve 6xx sınıflandırmasına tabi tutar."""
+    months = doc.available_months
+    if not months:
+        raise ValueError("Muavin dosyasında geçerli hareket satırı bulunamadı.")
+
+    selected = month if month else months[-1]
+    if selected not in months:
+        raise ValueError(f"Seçilen ay ({selected}) dosyada yok. Mevcut aylar: {', '.join(months)}")
+
+    month_rows = [r for r in doc.rows if r.ym == selected]
+    prior_rows = [r for r in doc.rows if r.ym < selected]
+
+    vouchers: dict[tuple[str, str], list[LedgerRow]] = defaultdict(list)
+    for r in month_rows:
+        vouchers[r.voucher_key].append(r)
+
+    tahakkuk_vouchers: set[tuple[str, str]] = set()
+    kdv2_vouchers: set[tuple[str, str]] = set()
+    vouchers_with_kdv: set[tuple[str, str]] = set()
+
+    for vk, vrows in vouchers.items():
+        has_191_cr = any(x.code.startswith("191") and x.alacak > 0 for x in vrows)
+        has_391_dr = any(x.code.startswith("391") and x.borc > 0 for x in vrows)
+        if has_191_cr and has_391_dr:
+            tahakkuk_vouchers.add(vk)
+
+        if any(_is_kdv2_191(x) or _is_kdv2_360(x) for x in vrows):
+            kdv2_vouchers.add(vk)
+
+        if any(x.code.startswith(("191", "391")) for x in vrows):
+            vouchers_with_kdv.add(vk)
+
+    # 190 Devir (Nakli Yekün + seçilen aydan önceki hareketler)
+    devir_190: dict[str, list[float | str]] = {}
+    for code, ny in doc.nakli_map.items():
+        if code.startswith("190"):
+            devir_190[code] = [ny.name, ny.borc, ny.alacak]
+    for r in prior_rows:
+        if r.code.startswith("190"):
+            if r.code not in devir_190:
+                devir_190[r.code] = [r.name, 0.0, 0.0]
+            devir_190[r.code][1] = float(devir_190[r.code][1]) + r.borc
+            devir_190[r.code][2] = float(devir_190[r.code][2]) + r.alacak
+
+    kdv_rows: list[FlaggedKdvRow] = []
+    for code, (name, nb, na) in sorted(devir_190.items()):
+        if abs(float(nb) - float(na)) > 0.005:
+            kdv_rows.append(
+                FlaggedKdvRow(
+                    grup="190",
+                    code=code,
+                    name=str(name),
+                    date=None,
+                    tip="DEVİR",
+                    fis_no="",
+                    desc="Önceki Dönemden Devreden KDV",
+                    borc=float(nb),
+                    alacak=float(na),
+                    flag="DEVİR",
+                )
+            )
+
+    for r in month_rows:
+        if r.code.startswith(("190", "191", "391")):
+            flags: list[str] = []
+            if r.voucher_key in tahakkuk_vouchers:
+                flags.append("TAHAKKUK/MAHSUP")
+            elif (r.grup == "191" and r.alacak > 0) or (r.grup == "391" and r.borc > 0):
+                flags.append("TERS_KAYIT")
+            if _is_kdv2_191(r):
+                flags.append("KDV2")
+            kdv_rows.append(
+                FlaggedKdvRow(
+                    grup=r.grup,
+                    code=r.code,
+                    name=r.name,
+                    date=r.date,
+                    tip=r.tip,
+                    fis_no=r.fis_no,
+                    desc=r.desc,
+                    borc=r.borc,
+                    alacak=r.alacak,
+                    flag=", ".join(flags) if flags else "NORMAL",
+                )
+            )
+
+    kdv_rows.sort(key=lambda x: (x.grup, x.code, x.date or date(1900, 1, 1), x.fis_no))
+
+    # 6xx İki Bölümlü Sınıflandırma
+    rows_6xx_kdv: list[Classified6xxRow] = []
+    rows_6xx_other: list[Classified6xxRow] = []
+
+    sorted_6xx = sorted(
+        (x for x in month_rows if x.code.startswith("6")),
+        key=lambda x: (x.code, x.date, x.fis_no),
+    )
+    for r in sorted_6xx:
+        name_l = tr_lower(r.name)
+        has_kdv_in_voucher = r.voucher_key in vouchers_with_kdv
+        name_implies_kdv = (
+            "kdv'li" in name_l
+            or "kdvli" in name_l
+            or ("kdv" in name_l and "kdv siz" not in name_l and "kdvsiz" not in name_l)
+        )
+
+        if r.grup in _ALWAYS_KDV_6XX:
+            rows_6xx_kdv.append(
+                Classified6xxRow(row=r, kdv_ilgili=True, reason="Satış / İndirim Matrahı")
+            )
+        elif r.grup in _NEVER_KDV_6XX:
+            rows_6xx_other.append(
+                Classified6xxRow(row=r, kdv_ilgili=False, reason="Yansıtma / Finansman")
+            )
+        elif has_kdv_in_voucher:
+            rows_6xx_kdv.append(
+                Classified6xxRow(row=r, kdv_ilgili=True, reason="KDV'li Fiş (391/191 Var)")
+            )
+        elif name_implies_kdv:
+            rows_6xx_kdv.append(
+                Classified6xxRow(
+                    row=r, kdv_ilgili=True, reason="KONTROL: KDV'li Hesap Ama 391/191 Yok"
+                )
+            )
+        else:
+            reason = (
+                "Kur Değerleme (KDV'siz)"
+                if r.grup in ("646", "656")
+                else "KDV'siz Diğer Gelir/Gider"
+            )
+            rows_6xx_other.append(Classified6xxRow(row=r, kdv_ilgili=False, reason=reason))
+
+    kdv2_360_alacak = sum(
+        r.alacak - r.borc
+        for r in month_rows
+        if _is_kdv2_360(r) and r.voucher_key not in tahakkuk_vouchers
+    )
+    kdv2_191_borc = sum(
+        r.borc - r.alacak
+        for r in kdv_rows
+        if r.grup == "191" and "KDV2" in r.flag and "TAHAKKUK/MAHSUP" not in r.flag
+    )
+
+    return KdvAnalysis(
+        company=doc.company,
+        donem=doc.donem,
+        tarih_araligi=doc.tarih_araligi,
+        selected_month=selected,
+        available_months=months,
+        kdv_rows=kdv_rows,
+        rows_6xx_kdv=rows_6xx_kdv,
+        rows_6xx_other=rows_6xx_other,
+        tahakkuk_vouchers=tahakkuk_vouchers,
+        kdv2_vouchers=kdv2_vouchers,
+        kdv2_191_borc=kdv2_191_borc,
+        kdv2_360_alacak=kdv2_360_alacak,
+    )
