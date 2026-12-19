@@ -137,6 +137,28 @@ def _write_6xx_block(
     return sub_row, data_end
 
 
+
+def _autofit_workbook(wb, min_width: int = 10, max_width: int = 55) -> None:
+    from openpyxl.utils import get_column_letter
+
+    for ws in wb.worksheets:
+        for col_idx in range(1, ws.max_column + 1):
+            col_letter = get_column_letter(col_idx)
+            max_len = 0
+            for row in ws.iter_rows(min_col=col_idx, max_col=col_idx, values_only=True):
+                val = row[0]
+                if val is None:
+                    continue
+                s = str(val)
+                if s.startswith("="):
+                    continue
+                line_len = max((len(part) for part in s.splitlines()), default=0)
+                if line_len > max_len:
+                    max_len = line_len
+            if max_len > 0:
+                ws.column_dimensions[col_letter].width = max(min_width, min(max_len + 3, max_width))
+
+
 def export_kdv_workbook(analysis: KdvAnalysis, output_path: str | Path) -> Path:
     """KdvAnalysis sonucunu iki sekmeli canlı formüllü Excel çalışma kitabına yazar."""
     out = Path(output_path)
