@@ -137,7 +137,6 @@ def _write_6xx_block(
     return sub_row, data_end
 
 
-
 def _autofit_workbook(wb, min_width: int = 10, max_width: int = 55) -> None:
     from openpyxl.utils import get_column_letter
 
@@ -542,5 +541,6 @@ def export_kdv_workbook(analysis: KdvAnalysis, output_path: str | Path) -> Path:
     for i, w in enumerate([8, 15, 36, 12, 10, 10, 12, 48, 15, 15, 15, 18], 1):
         ws_kdv.column_dimensions[get_column_letter(i)].width = w
 
+    _autofit_workbook(wb)
     wb.save(out)
     return out
